@@ -33,7 +33,7 @@ jobs:
           Write-Host "Selected Win32 toolset: $toolset"
           "CSGO_MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CSGO_TOOLSET=$toolset" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Download partner source and build
+      - name: Download and verify partner source
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -43,7 +43,15 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA1).Hash -ne '873ba2ca7bb78e26654da5b6cb4fe56e4c238196') { throw 'Unexpected partner archive hash' }
           $tree = Join-Path $env:RUNNER_TEMP 'csgo-partner'
           Expand-Archive -Path $archive -DestinationPath $tree
-          Set-Location (Join-Path $tree 'src')
+          "CSGO_SOURCE=$tree\src" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Generate the Visual Studio solution
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:CSGO_SOURCE
+          $projectType = 'HKCU\Software\Microsoft\VisualStudio\14.0_Config\Projects\{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}'
+          reg.exe add $projectType /v DefaultProjectExtension /t REG_SZ /d vcxproj /f /reg:32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $schema = (Resolve-Path .\game\shared\econ\econ_item_schema.cpp).Path
           $encoding = [Text.Encoding]::GetEncoding(28591)
           $source = [IO.File]::ReadAllText($schema, $encoding)
@@ -55,7 +63,21 @@ jobs:
           #endif
           '@
           [IO.File]::WriteAllText($schema, $source + $methods + [Environment]::NewLine, $encoding)
+          $base = (Resolve-Path .\game\server\server_base.vpc).Path
+          $data = [IO.File]::ReadAllText($base, $encoding)
+          $data = $data.Replace('player_pickup.cpp" [!$PORTAL2 && !$CSGO]', 'player_pickup.cpp" [!$PORTAL2 && !$CSGO && !$CSTRIKE_SHARED_PLAYER_PICKUP]').Replace('player_pickup.h" [!$PORTAL2 && !$CSGO]', 'player_pickup.h" [!$PORTAL2 && !$CSGO && !$CSTRIKE_SHARED_PLAYER_PICKUP]')
+          [IO.File]::WriteAllText($base, $data, $encoding)
+          $inc = (Resolve-Path .\game\server\server_cstrike15_inc.vpc).Path
+          $data = [IO.File]::ReadAllText($inc, $encoding)
+          $include = '$Include "$SRCDIR\game\server\server_base.vpc"'
+          $data = $data.Replace($include, '$Conditional CSTRIKE_SHARED_PLAYER_PICKUP "1"' + [Environment]::NewLine + $include)
+          [IO.File]::WriteAllText($inc, $data, $encoding)
           & .\devtools\bin\vpc.exe /csgo +csgo_partner /nop4add /mksln csgo_partner.sln
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $env:CSGO_MSBUILD csgo_partner.sln /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=$env:CSGO_TOOLSET /v:minimal
+          if (-not (Select-String -Quiet -SimpleMatch 'EndGlobal' .\csgo_partner.sln)) { throw 'VPC solution is incomplete' }
+      - name: Build Release Win32 with MSBuild
+        shell: powershell
+        run: |
+          Set-Location $env:CSGO_SOURCE
+          & $env:CSGO_MSBUILD csgo_partner.sln /m:4 /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=$env:CSGO_TOOLSET /v:minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
