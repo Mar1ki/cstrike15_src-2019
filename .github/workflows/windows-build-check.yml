@@ -27,12 +27,19 @@ jobs:
             throw "Visual Studio Installer exited with $($setup.ExitCode)"
           }
           $msbuild = Join-Path $instance 'MSBuild\Current\Bin\MSBuild.exe'
-          $toolroot = Join-Path $instance 'MSBuild\Microsoft\VC\v170\Platforms\Win32\PlatformToolsets'
-          $legacy = Join-Path $root 'MSBuild\Microsoft.Cpp\v4.0\V140\Platforms\Win32\PlatformToolsets\v140_xp\Toolset.props'
-          $toolset = if ((Test-Path (Join-Path $toolroot 'v140_xp\Toolset.props')) -or (Test-Path $legacy)) { 'v140_xp' } else { 'v140' }
-          Write-Host "Selected Win32 toolset: $toolset"
+          $sdk = Join-Path $root 'Windows Kits\10'
+          $versions = Get-ChildItem (Join-Path $sdk 'Include') -Directory | Where-Object {
+            (Test-Path (Join-Path $_.FullName 'um\Windows.h')) -and
+            (Test-Path (Join-Path $sdk "Lib\$($_.Name)\um\x86\kernel32.lib")) -and
+            (Test-Path (Join-Path $sdk "Bin\$($_.Name)\x86\mc.exe"))
+          } | Sort-Object { [Version]$_.Name } -Descending
+          $version = $versions | Select-Object -First 1
+          if (-not $version) { throw 'No complete Windows SDK with x86 tools is installed' }
+          Write-Host "Selected Win32 toolset: v140, Windows SDK $($version.Name)"
           "CSGO_MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "CSGO_TOOLSET=$toolset" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CSGO_SDK_ROOT=$sdk" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CSGO_SDK_VERSION=$($version.Name)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          (Join-Path $sdk "Bin\$($version.Name)\x86") | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Download and verify partner source
         timeout-minutes: 12
         shell: pwsh
@@ -119,5 +126,5 @@ jobs:
         shell: powershell
         run: |
           Set-Location $env:CSGO_SOURCE
-          & $env:CSGO_MSBUILD csgo_partner.sln /m:4 /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=$env:CSGO_TOOLSET /v:minimal
+          & $env:CSGO_MSBUILD csgo_partner.sln /m:4 /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v140 "/p:WindowsTargetPlatformVersion=$env:CSGO_SDK_VERSION" "/p:WindowsSdkDir=$env:CSGO_SDK_ROOT\" "/p:WindowsSdkDir_10=$env:CSGO_SDK_ROOT\" "/p:UniversalCRTSdkDir=$env:CSGO_SDK_ROOT\" /v:minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
