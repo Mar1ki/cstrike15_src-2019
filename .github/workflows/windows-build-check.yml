@@ -41,20 +41,34 @@ jobs:
           $url = 'https://archive.org/download/csgo_partner_202610/csgo_partner.zip'
           $archive = Join-Path $env:RUNNER_TEMP 'csgo_partner.zip'
           $size = 1071712443L
-          $chunk = 134217728L
-          $parts = @(0..7 | ForEach-Object -Parallel {
-            $number = $_
-            $first = $number * $using:chunk
-            $last = [Math]::Min($first + $using:chunk - 1, $using:size - 1)
+          $large = 134217728L
+          $small = 33554432L
+          $ranges = @(0..10 | ForEach-Object {
+            $first = if ($_ -lt 7) { $_ * $large } else { 7 * $large + ($_ - 7) * $small }
+            $length = if ($_ -lt 7) { $large } else { $small }
+            [PSCustomObject]@{ Number = $_; First = $first; Last = [Math]::Min($first + $length - 1, $size - 1) }
+          })
+          $parts = @($ranges | ForEach-Object -Parallel {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $number = $_.Number
+            $first = $_.First
+            $last = $_.Last
             $length = $last - $first + 1
             $path = "$using:archive.$number"
-            & curl.exe --fail --location --silent --show-error --connect-timeout 20 --max-time 240 --retry 1 --max-filesize $length --range "$first-$last" -o $path $using:url
-            if ($LASTEXITCODE -ne 0) { throw "Download failed for part $number (curl: $LASTEXITCODE)" }
-            if ((Get-Item $path).Length -ne $length) { throw "Invalid length for part $number" }
-            Write-Host "Verified length of part $number"
-            [PSCustomObject]@{ Number = $number; Path = $path }
+            $urls = @($using:url, 'https://ia601807.us.archive.org/4/items/csgo_partner_202610/csgo_partner.zip', $using:url)
+            foreach ($endpoint in $urls) {
+              & curl.exe --fail --location --silent --show-error --connect-timeout 20 --max-time 100 --max-filesize $length --range "$first-$last" -o $path $endpoint 2> "$path.err"
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $path) -and (Get-Item $path).Length -eq $length) {
+                Write-Host "Verified length of part $number"
+                [PSCustomObject]@{ Number = $number; Path = $path }
+                return
+              }
+              Write-Host "Retrying range $first-$last (curl exit $LASTEXITCODE)"
+            }
+            if (Test-Path "$path.err") { Get-Content "$path.err" }
+            throw "Could not download range $first-$last"
           } -ThrottleLimit 8)
-          if ($parts.Count -ne 8) { throw 'Incomplete download' }
+          if ($parts.Count -ne $ranges.Count) { throw 'Incomplete download' }
           $destination = [IO.File]::Create($archive)
           try {
             foreach ($part in ($parts | Sort-Object Number)) {
