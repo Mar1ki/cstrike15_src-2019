@@ -34,15 +34,41 @@ jobs:
           "CSGO_MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CSGO_TOOLSET=$toolset" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Download and verify partner source
-        shell: powershell
+        timeout-minutes: 12
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $url = 'https://archive.org/download/csgo_partner_202610/csgo_partner.zip'
           $archive = Join-Path $env:RUNNER_TEMP 'csgo_partner.zip'
-          curl.exe --fail --location --retry 2 -o $archive https://archive.org/download/csgo_partner_202610/csgo_partner.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $size = 1071712443L
+          $chunk = 134217728L
+          $parts = @(0..7 | ForEach-Object -Parallel {
+            $number = $_
+            $first = $number * $using:chunk
+            $last = [Math]::Min($first + $using:chunk - 1, $using:size - 1)
+            $length = $last - $first + 1
+            $path = "$using:archive.$number"
+            & curl.exe --fail --location --silent --show-error --connect-timeout 20 --max-time 240 --retry 1 --max-filesize $length --range "$first-$last" -o $path $using:url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed for part $number (curl: $LASTEXITCODE)" }
+            if ((Get-Item $path).Length -ne $length) { throw "Invalid length for part $number" }
+            Write-Host "Verified length of part $number"
+            [PSCustomObject]@{ Number = $number; Path = $path }
+          } -ThrottleLimit 8)
+          if ($parts.Count -ne 8) { throw 'Incomplete download' }
+          $destination = [IO.File]::Create($archive)
+          try {
+            foreach ($part in ($parts | Sort-Object Number)) {
+              $inputStream = [IO.File]::OpenRead($part.Path)
+              try { $inputStream.CopyTo($destination) } finally { $inputStream.Dispose() }
+            }
+          } finally { $destination.Dispose() }
           if ((Get-FileHash $archive -Algorithm SHA1).Hash -ne '873ba2ca7bb78e26654da5b6cb4fe56e4c238196') { throw 'Unexpected partner archive hash' }
+          $parts | ForEach-Object { Remove-Item -LiteralPath $_.Path }
+          Write-Host 'Partner ZIP checksum verified'
           $tree = Join-Path $env:RUNNER_TEMP 'csgo-partner'
-          Expand-Archive -Path $archive -DestinationPath $tree
+          $null = New-Item -ItemType Directory -Force $tree
+          & tar.exe -xf $archive -C $tree
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "CSGO_SOURCE=$tree\src" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Generate the Visual Studio solution
         shell: powershell
