@@ -119,6 +119,43 @@ jobs:
           $include = '$Include "$SRCDIR\game\server\server_base.vpc"'
           $data = $data.Replace($include, '$Conditional CSTRIKE_SHARED_PLAYER_PICKUP "1"' + [Environment]::NewLine + $include)
           [IO.File]::WriteAllText($inc, $data, $encoding)
+          $memory = (Resolve-Path .\public\tier0\memoverride.cpp).Path
+          $data = [IO.File]::ReadAllText($memory, $encoding)
+          $signature = 'void *_recalloc_base( void *pMem, size_t nSize )'
+          $call = 'return _recalloc_base( ptr, size * count );'
+          if (-not ($data.Contains($signature) -and $data.Contains($call))) { throw 'Unexpected _recalloc_base source' }
+          $declaration = @'
+          #if defined(_MSC_VER) && _MSC_VER >= 1900
+          _CRTRESTRICT void *_recalloc_base( void *pMem, size_t nCount, size_t nElementSize )
+          {
+              const size_t nSize = nCount * nElementSize;
+          #else
+          void *_recalloc_base( void *pMem, size_t nSize )
+          {
+          #endif
+          '@
+          $data = [regex]::Replace($data, [regex]::Escape($signature) + '\r?\n\{', $declaration)
+          $forward = @'
+          #if defined(_MSC_VER) && _MSC_VER >= 1900
+              return _recalloc_base( ptr, count, size );
+          #else
+              return _recalloc_base( ptr, size * count );
+          #endif
+          '@
+          $data = $data.Replace($call, $forward)
+          [IO.File]::WriteAllText($memory, $data, $encoding)
+          $launcher = (Resolve-Path .\launcher_main\launcher_main.vpc).Path
+          $data = [IO.File]::ReadAllText($launcher, $encoding)
+          $dependency = @'
+          $Configuration
+          {
+              $General [$WINDOWS]
+              {
+                  $AdditionalProjectDependencies "$BASE;newdat"
+              }
+          '@
+          $data = [regex]::Replace($data, '(?m)^\$Configuration\r?\n\{', $dependency)
+          [IO.File]::WriteAllText($launcher, $data, $encoding)
           & .\devtools\bin\vpc.exe /csgo +csgo_partner /nop4add /mksln csgo_partner.sln
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -SimpleMatch 'EndGlobal' .\csgo_partner.sln)) { throw 'VPC solution is incomplete' }
