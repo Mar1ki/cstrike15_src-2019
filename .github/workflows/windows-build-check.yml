@@ -182,3 +182,58 @@ jobs:
           ) | Set-Content -LiteralPath $rsp -Encoding UTF8
           & $env:CSGO_MSBUILD csgo_partner.sln "@$rsp"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package and encrypt Windows binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $game = [IO.Path]::GetFullPath((Join-Path $env:CSGO_SOURCE '..\game'))
+          $files = @(Get-ChildItem -LiteralPath $game -File -Recurse | Where-Object Extension -in '.dll','.exe','.dat' | ForEach-Object { [IO.Path]::GetRelativePath($game, $_.FullName).Replace('\','/') })
+          foreach ($file in @('csgo.exe','srcds.exe','bin/engine.dll','csgo/bin/server.dll','csgo/bin/client_panorama.dll')) {
+            if ($file -notin $files) { throw "Missing built output: $file" }
+          }
+          $list = Join-Path $env:RUNNER_TEMP 'win32-files.txt'
+          $files | Set-Content -LiteralPath $list -Encoding utf8NoBOM
+          $zip = Join-Path $env:RUNNER_TEMP 'csgo_partner_win32_binaries.zip'
+          & tar.exe -a -cf $zip -C $game -T $list
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $certificate = Join-Path $env:RUNNER_TEMP 'win32-transfer.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEHzCCAoegAwIBAgIUVv+WvelOegXGCnLGw7JHZi89qiwwDQYJKoZIhvcNAQEL
+          BQAwHzEdMBsGA1UEAwwUV2luMzIgYnVpbGQgdHJhbnNmZXIwHhcNMjYxMjI4MTA1
+          NDQ2WhcNMjcwMTA0MTA1NDQ2WjAfMR0wGwYDVQQDDBRXaW4zMiBidWlsZCB0cmFu
+          c2ZlcjCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBALVf97nDlW0xMQgr
+          S95bTcPzHB911yXGSwK1ZfyoZTafEdwa+Kr6JpZk9NzPzDrKClqb58R1VnJpOaPM
+          FUOnqJ7CdWe22mHoBKQ4u+qus2SK+0Lpbkwgtz0uV5RpxLMdg7pE5zPY5O8EQxFN
+          j8IibZYQd247jNAP00KBSm+UfwHWKj7RfEi5YY0XFfqPv19mc7piLQ/sGNWluL3d
+          3GpbT/CBm93PjfEGoM2O9rzmWf/9Xdw3z9DA7t3SClqUIzuc3fiAaSD5gSTIw+eK
+          2XmfFL4SH2XcLT+GyHFYgJHGU6HTENSGJeuV8+2hb9K4Ih+aAy9laMQlImPn5AIV
+          CwBw0uZ0zzmuMftn/8KvnbmojLAa4kOQEMKuV80ER2f7FmGsbYb/wUedk0XXhcGD
+          wK12HyGIuxZ2uOvOqYETj0Y6dp1IBUVG55lfvtL1Ye4Am9+u58SI/1amu+SrMw7n
+          gl6+VJlFbK4AfAzhmFM6/zeecvkEoP2FZMOKDsxzJpMiwV0iBwIDAQABo1MwUTAd
+          BgNVHQ4EFgQUkk2tskYJB7fXhfVn6Oyd9D4ogb0wHwYDVR0jBBgwFoAUkk2tskYJ
+          B7fXhfVn6Oyd9D4ogb0wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC
+          AYEATYCOXxy8InOhiuYt7ijkxkNd+/nGX/ZSWPOwkXSOFUJerZfLp/SAG5xCLmDg
+          wr/GLTVdumL1L756WbN4goeMfDzHDnPvVI2StRCo4SRMNnwRIJxmKFJGLeQqg+ZH
+          vwFoP/6O7S9wjb/VkYoANVr5kwMMG0CyaccJLdWIlzVsMwA/+wYBUEGlHb3Lqump
+          AEgwwAlWmBalylId/4MFWO0Sag2LVI2EoDelGpgZmVxAAcakab/Ex40prYFPWrVr
+          GUJ4nZyYLaAIQs0pGmUXLmZw3W54MbxaM33bauyu/1Z1P2Yo8lA0iWCIrv7Y4ePr
+          gi2xseO1A5jt7cGfQCVi9nXwiZ57OVvnEB3Z+WzJwQGfD/jszto2XbyXp5DAv+83
+          xYo3sZ/TYnWxsfT7d0e9Zm32nhZNhCzTNgTDPhPoi0Ctu6uhZLm6Yp4w5zv9qEOI
+          CKK9bcYkpbnq/Hl+NGwQV6/vsaVdzHyEXMm0FLfVlMFs2enL8U7O315rs4QlREiA
+          GmEc
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $certificate -Encoding ascii
+          $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path $openssl)) { $openssl = (Get-Command openssl.exe -ErrorAction Stop).Source }
+          & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out (Join-Path $env:RUNNER_TEMP 'csgo-partner-win32.cms') $certificate
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Packaged $($files.Count) binary files"
+      - name: Store encrypted Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: csgo-partner-win32-encrypted
+          path: ${{ runner.temp }}/csgo-partner-win32.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
