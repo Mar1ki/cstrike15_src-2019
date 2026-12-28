@@ -10,29 +10,29 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 50
     steps:
-      - name: Install Visual C++ Build Tools 2015
+      - name: Install MSVC v140 with Visual Studio Installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = Join-Path $env:RUNNER_TEMP 'visualcppbuildtools_full.exe'
-          curl.exe --fail --location --retry 2 -o $installer https://download.microsoft.com/download/5/f/7/5f7acaeb-8363-451f-9425-68a90f98b238/visualcppbuildtools_full.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
-          if ($hash -ne '1e1774869abd953d05d10372b7c08bfa0c76116f5c6df1f3d031418ccdcd8f7b') { throw 'Unexpected installer hash' }
-          $log = Join-Path $env:RUNNER_TEMP 'vc140-install.log'
-          $setup = Start-Process $installer -ArgumentList @('/Passive','/NoRestart','GetVCXpSupport=1','/Log',"`"$log`"") -PassThru -Wait
-          if ($setup.ExitCode -notin @(0,3010)) {
-            if (Test-Path $log) { Get-Content $log -Tail 35 }
-            throw "Build Tools setup exited with $($setup.ExitCode)"
-          }
           $root = ${env:ProgramFiles(x86)}
-          $msbuild = Join-Path $root 'MSBuild\14.0\Bin\MSBuild.exe'
-          $toolset = Join-Path $root 'MSBuild\Microsoft.Cpp\v4.0\V140\Platforms\Win32\PlatformToolsets\v140_xp\Toolset.props'
-          $sdk = Join-Path $root 'Microsoft SDKs\Windows\v7.1A\Include\Windows.h'
-          foreach ($file in @($msbuild, $toolset, $sdk)) {
-            if (-not (Test-Path $file)) { throw "Required build component missing: $file" }
+          $installerDir = Join-Path $root 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installerDir 'vswhere.exe'
+          $instance = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -property installationPath
+          if (-not $instance) { throw 'Visual Studio instance not found' }
+          $exe = Join-Path $installerDir 'vs_installer.exe'
+          $arguments = "modify --installPath `"$instance`" --add Microsoft.VisualStudio.Component.VC.140 --quiet --norestart"
+          $setup = Start-Process $exe -ArgumentList $arguments -PassThru -Wait
+          if ($setup.ExitCode -notin @(0,3010)) {
+            Get-ChildItem $env:TEMP -Filter 'dd_setup_*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { Get-Content $_.FullName -Tail 35 }
+            throw "Visual Studio Installer exited with $($setup.ExitCode)"
           }
+          $msbuild = Join-Path $instance 'MSBuild\Current\Bin\MSBuild.exe'
+          $toolroot = Join-Path $instance 'MSBuild\Microsoft\VC\v170\Platforms\Win32\PlatformToolsets'
+          $legacy = Join-Path $root 'MSBuild\Microsoft.Cpp\v4.0\V140\Platforms\Win32\PlatformToolsets\v140_xp\Toolset.props'
+          $toolset = if ((Test-Path (Join-Path $toolroot 'v140_xp\Toolset.props')) -or (Test-Path $legacy)) { 'v140_xp' } else { 'v140' }
+          Write-Host "Selected Win32 toolset: $toolset"
           "CSGO_MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CSGO_TOOLSET=$toolset" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Download partner source and build
         shell: powershell
         run: |
@@ -44,7 +44,18 @@ jobs:
           $tree = Join-Path $env:RUNNER_TEMP 'csgo-partner'
           Expand-Archive -Path $archive -DestinationPath $tree
           Set-Location (Join-Path $tree 'src')
+          $schema = (Resolve-Path .\game\shared\econ\econ_item_schema.cpp).Path
+          $encoding = [Text.Encoding]::GetEncoding(28591)
+          $source = [IO.File]::ReadAllText($schema, $encoding)
+          $methods = @'
+
+          bool IEconTool::ShouldDisplayQuantity(const IEconItemInterface *pTool) const { return true; }
+          #ifdef CLIENT_DLL
+          const char *IEconTool::GetUseCommandLocalizationToken(const IEconItemInterface *pItem, const char *pszDefault) const { return pszDefault; }
+          #endif
+          '@
+          [IO.File]::WriteAllText($schema, $source + $methods + [Environment]::NewLine, $encoding)
           & .\devtools\bin\vpc.exe /csgo +csgo_partner /nop4add /mksln csgo_partner.sln
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $env:CSGO_MSBUILD csgo_partner.sln /m /p:Configuration=Release /p:Platform=Win32 /v:minimal
+          & $env:CSGO_MSBUILD csgo_partner.sln /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=$env:CSGO_TOOLSET /v:minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
