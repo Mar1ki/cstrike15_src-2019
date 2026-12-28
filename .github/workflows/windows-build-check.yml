@@ -126,5 +126,18 @@ jobs:
         shell: powershell
         run: |
           Set-Location $env:CSGO_SOURCE
-          & $env:CSGO_MSBUILD csgo_partner.sln /m:4 /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v140 "/p:WindowsTargetPlatformVersion=$env:CSGO_SDK_VERSION" "/p:WindowsSdkDir=$env:CSGO_SDK_ROOT\" "/p:WindowsSdkDir_10=$env:CSGO_SDK_ROOT\" "/p:UniversalCRTSdkDir=$env:CSGO_SDK_ROOT\" /v:minimal
+          $sdk = $env:CSGO_SDK_ROOT.Replace('\','/') + '/'
+          $rsp = Join-Path $env:RUNNER_TEMP 'csgo-msbuild.rsp'
+          @(
+            '/m:4'
+            '/p:Configuration=Release'
+            '/p:Platform=Win32'
+            '/p:PlatformToolset=v140'
+            "/p:WindowsTargetPlatformVersion=$env:CSGO_SDK_VERSION"
+            ('"/p:WindowsSdkDir={0}"' -f $sdk)
+            ('"/p:WindowsSdkDir_10={0}"' -f $sdk)
+            ('"/p:UniversalCRTSdkDir={0}"' -f $sdk)
+            '/v:minimal'
+          ) | Set-Content -LiteralPath $rsp -Encoding UTF8
+          & $env:CSGO_MSBUILD csgo_partner.sln "@$rsp"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
