@@ -20,7 +20,7 @@ jobs:
           $instance = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -property installationPath
           if (-not $instance) { throw 'Visual Studio instance not found' }
           $exe = Join-Path $installerDir 'vs_installer.exe'
-          $arguments = "modify --installPath `"$instance`" --add Microsoft.VisualStudio.Component.VC.140 --quiet --norestart"
+          $arguments = "modify --installPath `"$instance`" --add Microsoft.VisualStudio.Component.VC.140 --add Microsoft.VisualStudio.Component.Windows10SDK.19041 --quiet --norestart"
           $setup = Start-Process $exe -ArgumentList $arguments -PassThru -Wait
           if ($setup.ExitCode -notin @(0,3010)) {
             Get-ChildItem $env:TEMP -Filter 'dd_setup_*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { Get-Content $_.FullName -Tail 35 }
@@ -28,7 +28,7 @@ jobs:
           }
           $msbuild = Join-Path $instance 'MSBuild\Current\Bin\MSBuild.exe'
           $sdk = Join-Path $root 'Windows Kits\10'
-          $versions = Get-ChildItem (Join-Path $sdk 'Include') -Directory | Where-Object {
+          $versions = Get-ChildItem (Join-Path $sdk 'Include') -Directory -Filter '10.0.19041.0' | Where-Object {
             (Test-Path (Join-Path $_.FullName 'um\Windows.h')) -and
             (Test-Path (Join-Path $sdk "Lib\$($_.Name)\um\x86\kernel32.lib")) -and
             (Test-Path (Join-Path $sdk "Bin\$($_.Name)\x86\mc.exe"))
@@ -126,6 +126,10 @@ jobs:
         shell: powershell
         run: |
           Set-Location $env:CSGO_SOURCE
+          $env:VALVE_NO_AUTO_P4 = '1'
+          foreach ($dir in @('..\game\bin', '..\game\csgo\bin', '..\game\csgo\bin\ceg', '..\game\platform\bin')) {
+            $null = New-Item -ItemType Directory -Force -Path $dir
+          }
           $sdk = $env:CSGO_SDK_ROOT.Replace('\','/') + '/'
           $rsp = Join-Path $env:RUNNER_TEMP 'csgo-msbuild.rsp'
           @(
